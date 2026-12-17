@@ -40,3 +40,36 @@ jobs:
 
       - name: CI completed
         run: echo "All CI checks passed"
+
+  publish:
+    needs: validate
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout project code
+        uses: actions/checkout@v6
+
+      - name: Login to GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io \
+            -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish Docker image
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+
+          docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: CD completed
+        run: echo "Docker image published successfully"
