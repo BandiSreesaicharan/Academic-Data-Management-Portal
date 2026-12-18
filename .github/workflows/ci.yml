@@ -1,3 +1,4 @@
+
 name: Academic Portal CI
 
 on:
@@ -17,59 +18,82 @@ jobs:
 
     steps:
 
-      - name: Checkout project code
+      - name: Checkout source code
         uses: actions/checkout@v6
 
-      - name: Verify project files
+      - name: Validate required files
         run: |
-          ls -la
           test -f Dockerfile
+          test -f compose.yml
           test -f server.js
           test -f package.json
+          test -f tests/integration.cjs
+
+      - name: Validate Docker Compose configuration
+        run: |
+          docker compose \
+            --env-file tests/compose.test.env \
+            config --quiet
 
       - name: Build Docker image
         run: docker build -t school-app:ci .
 
-      - name: Validate server JavaScript
+      - name: Validate JavaScript syntax
         run: |
-          docker run --rm --entrypoint node school-app:ci --check server.js
+          docker run --rm --entrypoint node \
+            school-app:ci --check server.js
 
-      - name: Verify installed dependencies
+      - name: Validate dependencies
         run: |
-          docker run --rm --entrypoint node school-app:ci -e "require('express'); require('mysql2'); console.log('Dependencies verified')"
+          docker run --rm --entrypoint node \
+            school-app:ci \
+            -e "require('express'); require('mysql2');"
 
-      - name: CI completed
-        run: echo "All CI checks passed"
+      - name: Start test environment
+        run: |
+          docker compose -p school-ci \
+            --env-file tests/compose.test.env \
+            up -d --no-build --wait --wait-timeout 180
+
+      - name: Run integration tests
+        run: |
+          docker compose -p school-ci \
+            --env-file tests/compose.test.env \
+            exec -T app node - < tests/integration.cjs
+
+      - name: Show container logs on failure
+        if: failure()
+        run: |
+          docker compose -p school-ci \
+            --env-file tests/compose.test.env \
+            logs --no-color
+
+      - name: Save tested Docker image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save -o school-app.tar school-app:ci
+
+      - name: Upload image artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-docker-image
+          path: school-app.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Clean up test environment
+        if: always()
+        run: |
+          docker compose -p school-ci \
+            --env-file tests/compose.test.env \
+            down -v
 
   publish:
     needs: validate
-
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
-    runs-on: ubuntu-latest
 
     permissions:
       contents: read
       packages: write
 
-    steps:
-      - name: Checkout project code
-        uses: actions/checkout@v6
-
-      - name: Login to GitHub Container Registry
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io \
-            -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Build and publish Docker image
-        run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-
-          docker build -t "$IMAGE:$GITHUB_SHA" .
-
-          docker push "$IMAGE:$GITHUB_SHA"
-
-      - name: CD completed
-        run: echo "Docker image published successfully"
+    uses: ./.github/workflows/cd.yml
